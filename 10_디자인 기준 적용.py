@@ -1,4 +1,5 @@
-# pyinstaller --noconfirm --onefile --windowed --icon="./xls2pdf_report_generator/favicon.ico" --add-data="./xls2pdf_report_generator/logo.png;." --add-data="./xls2pdf_report_generator/NanumGothic.ttf;." --add-data="./xls2pdf_report_generator/NanumGothicBold.ttf;." --add-data="./xls2pdf_report_generator/fonts;fonts" --hidden-import="openpyxl" "./xls2pdf_report_generator/10_디자인 기준 적용.py"
+# 빌드 (이 폴더에서): pyinstaller --noconfirm --onefile --windowed --name "엑셀PDF생성기_V10" --icon=app.ico --add-data="app.ico;." --add-data="logo.png;." --add-data="NanumGothic.ttf;." --add-data="NanumGothicBold.ttf;." --add-data="fonts;fonts" --hidden-import=openpyxl "10_디자인 기준 적용.py"
+# 아이콘을 바꾸려면 make_icon.py 를 고친 뒤 실행 → app.ico
 """
 엑셀 → 학생별 PDF 생성기 (Tkinter) — V10
 
@@ -640,8 +641,11 @@ class App:
         self.build()
         self.load_excel()
         root.after(0, lambda: style_title_bar(root))
-        self._icon = make_app_icon()
-        root.iconphoto(True, self._icon)
+        try:  # 창·작업 표시줄 아이콘(파비콘): app.ico, 없으면 같은 모양을 그려서
+            root.iconbitmap(default=resource_path("app.ico"))
+        except Exception:
+            self._icon = make_app_icon()
+            root.iconphoto(True, self._icon)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # ---------- 화면 구성 ----------
