@@ -1,7 +1,9 @@
-# 빌드 (이 폴더에서): pyinstaller --noconfirm --onefile --windowed --name "엑셀PDF생성기_V10" --icon=app.ico --add-data="app.ico;." --add-data="logo.png;." --add-data="NanumGothic.ttf;." --add-data="NanumGothicBold.ttf;." --add-data="fonts;fonts" --hidden-import=openpyxl "10_디자인 기준 적용.py"
+# 빌드 (이 폴더에서): pyinstaller --noconfirm --onefile --windowed --name "Xlsx2Pdf_V10" --icon=app.ico --add-data="app.ico;." --add-data="logo.png;." --add-data="NanumGothic.ttf;." --add-data="NanumGothicBold.ttf;." --add-data="fonts;fonts" --hidden-import=openpyxl "10_디자인 기준 적용.py"
+#   logo.png 가 없으면 --add-data="logo.png;." 를 빼고 빌드 (exe 옆에 logo.png 를 두어도 워터마크로 쓴다)
 # 아이콘을 바꾸려면 make_icon.py 를 고친 뒤 실행 → app.ico
 """
-엑셀 → 학생별 PDF 생성기 (Tkinter) — V10
+Xlsx2Pdf report generator (엑셀2PDF 보고서 생성기) — V10
+엑셀 한 줄 = 학생 한 명의 PDF 보고서 (Tkinter)
 
 화면 디자인은 같은 폴더의 BRAND.md 기준을 따른다.
   왼쪽: 엑셀 / 저장 / PDF 설정 카드
@@ -35,6 +37,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
+APP_NAME = "Xlsx2Pdf report generator"
+APP_NAME_KO = "엑셀2PDF 보고서 생성기"
 VER = "V10"
 
 # 화면 배율(125%, 150%)에서 글자가 흐릿하지 않도록
@@ -54,7 +58,14 @@ def resource_path(relative_path):
     return os.path.join(base_path, relative_path)
 
 
-LOGO_PATH = resource_path("logo.png")
+def app_dir():
+    """exe 또는 스크립트가 있는 폴더"""
+    return os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+
+
+# 워터마크 로고: 프로그램 옆의 logo.png 를 먼저, 없으면 exe 안에 넣어 둔 것
+LOGO_PATH = next((p for p in (os.path.join(app_dir(), "logo.png"), resource_path("logo.png"))
+                  if os.path.exists(p)), resource_path("logo.png"))
 FONT_DIR = resource_path("fonts")
 OUT_NAME = "PDF_output"
 
@@ -181,7 +192,7 @@ class StudentReport:
         self.c = ReportCanvas(path, pagesize=A4, decorate=self.decorate, pageCompression=1)
         self.c.setTitle(f"{doc_title} - {name}")
         self.c.setSubject(doc_title)
-        self.c.setCreator(f"엑셀 PDF 생성기 {VER}")
+        self.c.setCreator(f"{APP_NAME} {VER}")
         self.page = 0
         self.y = 0
         self.gap = ITEM_GAP
@@ -934,7 +945,7 @@ class StatTile(Card):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("엑셀 PDF 생성")
+        root.title(f"{APP_NAME_KO} {VER}")
         root.configure(bg=APP_BG)
         self.theme = Theme(root)
         S = self.theme.S
