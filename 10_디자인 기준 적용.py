@@ -224,6 +224,119 @@ def plan_rows(df):
     return items
 
 
+class ReadProblem(Exception):
+    """엑셀을 읽지 못한 이유. title = 짧은 제목, detail = 원인과 고치는 방법, tech = 원래 오류 문구"""
+
+    def __init__(self, title, detail, tech=""):
+        super().__init__(title)
+        self.title, self.detail, self.tech = title, detail, tech
+
+
+RESAVE = "엑셀에서 파일을 연 뒤 [파일] → [다른 이름으로 저장] → 'Excel 통합 문서(*.xlsx)'로 저장하고 다시 선택하세요."
+
+
+def sheet_names(path):
+    try:
+        return pd.ExcelFile(path).sheet_names
+    except Exception:
+        return []
+
+
+def explain_read_error(path, e):
+    """엑셀 읽기 오류를 사람이 이해할 수 있는 원인과 해결 방법으로 바꾼다."""
+    tech = f"{type(e).__name__}: {e}"[:400]
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            head = fh.read(512)
+    except Exception:
+        size, head = None, b""
+
+    if isinstance(e, FileNotFoundError) or size is None and not isinstance(e, PermissionError):
+        return ReadProblem("파일을 찾을 수 없어요",
+                           "파일이 옮겨졌거나 이름이 바뀌었거나 지워졌어요.\n"
+                           "USB·네트워크 드라이브의 파일이라면 연결되어 있는지 확인하세요.", tech)
+    if isinstance(e, PermissionError):
+        return ReadProblem("파일을 열 수 없어요",
+                           "다른 프로그램(엑셀, 한셀 등)이 이 파일을 쓰고 있거나 읽기 권한이 없어요.\n"
+                           "파일을 닫은 뒤 오른쪽 위 새로고침 버튼으로 다시 읽으세요.\n"
+                           "OneDrive·구글 드라이브 폴더라면 파일이 다 내려받아졌는지도 확인하세요.", tech)
+    if size == 0:
+        return ReadProblem("빈 파일이에요",
+                           "파일 크기가 0바이트라 읽을 내용이 없어요.\n"
+                           "저장이 끝나기 전에 복사됐거나 내려받기가 실패한 파일일 수 있어요.", tech)
+    low = head.lstrip().lower()
+    if low.startswith((b"<", b"\xef\xbb\xbf<")) or b"<html" in low or b"<table" in low:
+        return ReadProblem("진짜 엑셀 파일이 아니에요",
+                           "이름만 엑셀(.xls/.xlsx)이고 속은 웹 페이지(HTML) 형식이에요.\n"
+                           "나이스(NEIS) 등 웹사이트에서 내려받은 파일이 이런 경우가 많아요.\n" + RESAVE, tech)
+    if head.startswith(b"\xD0\xCF\x11\xE0"):  # 옛 .xls 또는 암호·문서보안이 걸린 파일의 형식
+        if ext in (".xlsx", ".xlsm"):
+            return ReadProblem("암호나 문서 보안이 걸린 파일이에요",
+                               "파일에 열기 암호가 있거나 문서 보안(DRM)이 적용되어 내용을 읽을 수 없어요.\n"
+                               "엑셀에서 열어 [파일] → [정보] → [통합 문서 보호]에서 암호를 지우고 저장하거나,\n"
+                               "문서 보안 프로그램에서 보안을 해제한 사본을 만들어 선택하세요.", tech)
+        return ReadProblem("옛 엑셀 형식(.xls)이에요",
+                           "이 프로그램은 .xlsx 형식만 읽을 수 있어요.\n" + RESAVE, tech)
+    if not head.startswith(b"PK"):
+        return ReadProblem("엑셀 파일이 아니에요",
+                           "엑셀(.xlsx) 형식으로 알아볼 수 없는 파일이에요.\n"
+                           "CSV·한셀(.cell) 등 다른 형식이라면 엑셀에서 열어 .xlsx로 저장하세요.\n" + RESAVE, tech)
+    if "zip" in str(e).lower() or "badzip" in type(e).__name__.lower():
+        return ReadProblem("파일이 손상됐어요",
+                           "엑셀 파일 내부가 깨져 있어 읽을 수 없어요.\n"
+                           "엑셀에서 열리는지 확인하고, 열리면 " + RESAVE.split("뒤 ", 1)[1], tech)
+    return ReadProblem("엑셀을 읽는 중 문제가 생겼어요",
+                       "파일이 손상됐거나 이 프로그램이 지원하지 않는 내용이 들어 있을 수 있어요.\n"
+                       "병합된 셀·그림·필터가 많은 파일이라면 값만 새 파일에 붙여 넣어 저장해 보세요.\n" + RESAVE, tech)
+
+
+def read_items(path):
+    """엑셀을 읽어 (df, 만들 PDF 목록)을 돌려준다. 실패하면 ReadProblem."""
+    if not os.path.isfile(path):
+        raise ReadProblem("파일을 찾을 수 없어요",
+                          "파일이 옮겨졌거나 이름이 바뀌었거나 지워졌어요.\n"
+                          f"찾은 위치: {os.path.normpath(path)}")
+    try:
+        df = pd.read_excel(path)
+    except Exception as e:
+        raise explain_read_error(path, e) from e
+
+    df.columns = [str(c).strip() for c in df.columns]  # "이름 " 처럼 빈칸이 붙은 열 제목도 알아보게
+    sheets = sheet_names(path)
+    first = f"첫 번째 시트('{sheets[0]}')" if sheets else "첫 번째 시트"
+    others = f"\n다른 시트({', '.join(sheets[1:4])}{' 등' if len(sheets) > 4 else ''})에 표가 있다면 " \
+             "그 시트를 맨 앞으로 옮겨 저장하세요." if len(sheets) > 1 else ""
+
+    if df.empty and len(df.columns) == 0:
+        raise ReadProblem("내용이 없는 엑셀이에요",
+                          f"이 프로그램은 {first}만 읽는데, 그 시트가 비어 있어요." + others)
+    try:
+        items = plan_rows(df)
+    except Exception as e:
+        raise ReadProblem("표 내용을 처리하지 못했어요",
+                          "학년·반·번호 열에 예상하지 못한 값이 있을 수 있어요.\n"
+                          "숫자가 들어가야 할 칸에 글자나 수식 오류(#N/A 등)가 없는지 확인하세요.",
+                          f"{type(e).__name__}: {e}"[:400]) from e
+    if items is None:
+        cols = [c for c in df.columns]
+        unnamed = sum(c.startswith("Unnamed") for c in cols)
+        shown = ", ".join(c for c in cols if not c.startswith("Unnamed"))[:200] or "(없음)"
+        if unnamed >= max(1, len(cols) // 2):
+            why = ("1행이 표의 열 제목(이름, 학년 등)이 아닌 것 같아요.\n"
+                   "표 위에 제목·날짜 같은 줄이 있다면 지워서 열 제목이 1행에 오게 하세요.")
+        else:
+            why = "학생 이름이 들어 있는 열을 찾지 못했어요."
+        raise ReadProblem("이름 열을 찾지 못했어요",
+                          f"{why}\n열 제목이 다음 중 하나여야 해요: {', '.join(NAME_KEYS)}\n"
+                          f"지금 {first}의 열 제목: {shown}" + others)
+    if not items:
+        raise ReadProblem("학생이 한 명도 없어요",
+                          f"열 제목은 찾았지만 {first}에 학생 줄이 없어요." + others)
+    return df, items
+
+
 def open_path(path):
     try:
         if platform.system() == "Windows":
@@ -358,6 +471,9 @@ class Theme:
         s.configure("Name.TLabel", background=CARD, font=f(11, "semibold"))
         s.configure("Big.TLabel", background=CARD, font=f(13, "semibold"))
         s.configure("BigIcon.TLabel", background=CARD, foreground="#C3C8D0", font=(ICON_FONT, 40))
+        s.configure("BigIconWarn.TLabel", background=CARD, foreground=WARNING, font=(ICON_FONT, 40))
+        s.configure("Detail.TLabel", background=CARD, foreground=INK_SOFT, font=f(10))
+        s.configure("Tech.TLabel", background=CARD, foreground=INK_MUTED, font=f(9))
         s.configure("Status.TLabel", background=APP_BG, font=f(11, "semibold"))
 
         # 버튼: Accent(핵심) / Danger(중지) / Soft(보조) / Ghost(글자만)
@@ -744,12 +860,21 @@ class App:
         self.tree.bind("<Double-1>", self.open_selected)
 
         self.empty = ttk.Frame(lst, style="Surface.TFrame")
-        ttk.Label(self.empty, text=IC_DOC, style="BigIcon.TLabel").pack()
+        self.empty_icon = ttk.Label(self.empty, text=IC_DOC, style="BigIcon.TLabel")
+        self.empty_icon.pack()
         self.empty_text = ttk.Label(self.empty, style="Big.TLabel", justify="center")
         self.empty_text.pack(pady=(px(10), 0))
-        self.empty_btn = ttk.Button(self.empty, text="엑셀 선택", style="Card.Accent.TButton",
+        # 읽기 실패 때만: 원인·해결 방법(자세히) + 원래 오류 문구(작게)
+        self.empty_detail = ttk.Label(self.empty, style="Detail.TLabel", justify="left", wraplength=px(560))
+        self.empty_tech = ttk.Label(self.empty, style="Tech.TLabel", justify="left", wraplength=px(560))
+        self.empty_btns = ttk.Frame(self.empty, style="Surface.TFrame")
+        self.empty_btns.pack(pady=(px(16), 0))
+        self.empty_btn = ttk.Button(self.empty_btns, text="엑셀 선택", style="Card.Accent.TButton",
                                     command=self.pick_excel)
-        self.empty_btn.pack(pady=(px(16), 0))
+        self.empty_btn.pack(side="left")
+        self.copy_btn = ttk.Button(self.empty_btns, text="오류 내용 복사", style="Card.Ghost.TButton",
+                                   command=self.copy_problem)
+        self.problem_text = ""
 
         bar = ttk.Frame(main)
         bar.grid(row=4, column=0, sticky="ew", pady=(px(16), 0))
@@ -768,13 +893,38 @@ class App:
         self.run_btn.grid(row=0, column=2, sticky="e")
 
     # ---------- 빈 화면 ----------
-    def show_empty(self, text, button="엑셀 선택"):
+    def show_empty(self, text, button="엑셀 선택", problem=None):
+        """빈 화면. problem(ReadProblem)이 있으면 원인·해결 방법과 원래 오류 문구까지 보여준다."""
         self.tree.delete(*self.tree.get_children())
+        px = self.theme.px
         self.empty_text.configure(text=text)
         self.empty_btn.configure(text=button)
+        for w in (self.empty_detail, self.empty_tech, self.copy_btn):
+            w.pack_forget()
+        self.empty_btns.pack_forget()
+        self.empty_icon.configure(text="\uE7BA" if problem else IC_DOC,  # 경고 / 문서
+                                  style="BigIconWarn.TLabel" if problem else "BigIcon.TLabel")
+        self.problem_text = ""
+        if problem:
+            self.empty_detail.configure(text=problem.detail)
+            self.empty_detail.pack(pady=(px(12), 0))
+            if problem.tech:
+                self.empty_tech.configure(text=f"오류 문구: {problem.tech}")
+                self.empty_tech.pack(pady=(px(10), 0))
+            self.problem_text = "\n".join(p for p in (
+                f"파일: {self.excel.get().strip()}", problem.title, problem.detail,
+                f"오류 문구: {problem.tech}" if problem.tech else "") if p)
+            self.copy_btn.pack(side="left", padx=(px(8), 0))
+        self.empty_btns.pack(pady=(px(16), 0))
         self.empty.place(relx=0.5, rely=0.5, anchor="center")
         for t in self.stat.values():
             t.set("–")
+
+    def copy_problem(self):
+        if self.problem_text:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.problem_text)
+            self.set_status("오류 내용 복사됨", INK_SOFT)
 
     # ---------- 설정 ----------
     def pick_excel(self):
@@ -821,25 +971,21 @@ class App:
         if not path:
             self.show_empty("엑셀 파일을 선택하세요")
             self.set_status("")
-        elif not os.path.isfile(path):
-            self.show_empty("파일을 찾을 수 없어요", "다른 파일 선택")
-            self.set_status("파일 없음", DANGER)
         else:
             try:
-                df = pd.read_excel(path)
-                items = plan_rows(df)
-            except Exception as e:
-                self.show_empty("읽을 수 없는 파일", "다른 파일 선택")
-                self.set_status(f"읽기 실패: {str(e)[:60]}", DANGER)
+                df, items = read_items(path)
+            except ReadProblem as p:
+                self.show_empty(p.title, "다른 파일 선택", problem=p)
+                self.set_status(f"읽기 실패 · {p.title}", DANGER)
+            except Exception as e:  # 예상하지 못한 오류도 원인 설명과 함께
+                p = explain_read_error(path, e)
+                self.show_empty(p.title, "다른 파일 선택", problem=p)
+                self.set_status(f"읽기 실패 · {p.title}", DANGER)
             else:
-                if items is None:
-                    self.show_empty("이름 열이 없어요", "다른 파일 선택")
-                    self.set_status("'이름' 또는 '성명' 열 필요", DANGER)
-                else:
-                    self.df, self.items = df, items
-                    self.empty.place_forget()
-                    self.show_items()
-                    self.update_idle_status()
+                self.df, self.items = df, items
+                self.empty.place_forget()
+                self.show_items()
+                self.update_idle_status()
         self.update_chips()
         self.update_run()
 
