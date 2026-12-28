@@ -11,6 +11,7 @@ PDF 본문 글꼴은 기존과 같이 NanumGothic.
 """
 
 import ctypes
+import datetime
 import glob
 import os
 import platform
@@ -27,8 +28,8 @@ from tkinter import filedialog, ttk
 
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont, ImageTk
-from reportlab.lib.colors import Color
-from reportlab.lib.pagesizes import letter
+from reportlab.lib.colors import HexColor
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -63,107 +64,266 @@ try:
 except Exception:
     pass
 
+
+# ======================= PDF 그리기 =======================
+# A4, 흰 바탕. 상자 대신 글자 크기·굵기·여백으로 구역을 나눈다.
+#   1쪽 머리: 문서 제목(작게, 파랑) / 이름(크게) / 학번·학년·반·번호(회색) / 가는 선
+#   2쪽부터: 위쪽에 '이름 · 학년 반 번호 … 문서 제목' 한 줄
+#   항목: 열 제목(작게, 파랑, 굵게) → 내용(11pt, 줄 간격 넉넉히) → 항목 사이 가는 선
+#   모든 쪽 아래 가운데: 쪽수 "1 / 5"
+PAGE_W, PAGE_H = A4
+MARGIN_X = 58
+CONTENT_W = PAGE_W - 2 * MARGIN_X
+BODY_TOP_FIRST = PAGE_H - 160      # 1쪽 내용 시작 (머리 아래)
+BODY_TOP = PAGE_H - 92             # 2쪽부터 내용 시작
+BODY_BOTTOM = 70                   # 이 아래로는 내용을 쓰지 않음 (쪽수 자리)
+
+F_REG, F_BOLD = "NanumGothic", "NanumGothicBold"
+P_INK, P_SOFT, P_MUTED = HexColor("#111827"), HexColor("#6B7280"), HexColor("#9CA3AF")
+P_LINE, P_RULE, P_ACCENT = HexColor("#E5E7EB"), HexColor("#D1D5DB"), HexColor("#2563EB")
+
+LABEL_SIZE, BODY_SIZE = 9.5, 11
+BODY_LEADING = 19                  # 11pt 글자에 1.7배 줄 간격
+LABEL_GAP = 17                     # 열 제목 → 내용 첫 줄
+ITEM_GAP = 40                      # 긴 항목 뒤: 마지막 줄 → 다음 제목 (가운데에 구분선)
+SHORT_GAP = 30                     # 짧은 항목('제목 | 값' 한 줄) 사이
+KEY_W = 128                        # 짧은 항목의 제목 칸 너비
+
 PDF_OPTIONS = {"watermark": True}
 
 
-# ======================= PDF 그리기 =======================
+def text_width(text, font, size):
+    return pdfmetrics.stringWidth(text, font, size)
+
+
+def wrap_text(text, font, size, width):
+    """줄 바꿈: 칸 안의 줄바꿈은 그대로, 긴 줄은 어절(띄어쓰기) 단위로,
+    한 어절이 한 줄보다 길면(URL·띄어쓰기 없는 문장) 글자 단위로 자른다."""
+    lines = []
+    for para in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        para = para.rstrip()
+        if not para:
+            lines.append("")
+            continue
+        cur = ""
+        for word in para.split(" "):
+            cand = word if not cur else f"{cur} {word}"
+            if text_width(cand, font, size) <= width:
+                cur = cand
+                continue
+            if cur:
+                lines.append(cur)
+            while text_width(word, font, size) > width:
+                n = 1
+                while n < len(word) and text_width(word[:n + 1], font, size) <= width:
+                    n += 1
+                lines.append(word[:n])
+                word = word[n:]
+            cur = word
+        lines.append(cur)
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines or [""]
+
+
+def format_value(v):
+    """엑셀 값을 읽기 좋게: 3.0 → 3, 날짜 → 2026-03-02"""
+    if isinstance(v, bool):
+        return "예" if v else "아니오"
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    if isinstance(v, (pd.Timestamp, datetime.datetime)):
+        return v.strftime("%Y-%m-%d") if (v.hour, v.minute, v.second) == (0, 0, 0) else v.strftime("%Y-%m-%d %H:%M")
+    if isinstance(v, datetime.date):
+        return v.strftime("%Y-%m-%d")
+    return str(v).strip()
+
+
+class ReportCanvas(canvas.Canvas):
+    """쪽을 모아 두었다가 저장할 때 전체 쪽수를 알고 쪽마다 머리·쪽수를 그린다."""
+
+    def __init__(self, *args, decorate=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pages, self._decorate = [], decorate
+
+    def showPage(self):
+        self._pages.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        total = len(self._pages)
+        for i, state in enumerate(self._pages, 1):
+            self.__dict__.update(state)
+            self._decorate(self, i, total)
+            super().showPage()
+        super().save()
+
+
 def draw_watermark(c):
-    if PDF_OPTIONS["watermark"] and os.path.exists(LOGO_PATH):
-        logo = ImageReader(LOGO_PATH)
+    """가운데 로고를 아주 옅게 (내용 뒤에 깔리도록 쪽을 시작할 때 그림)"""
+    if not (PDF_OPTIONS["watermark"] and os.path.exists(LOGO_PATH)):
+        return
+    logo = ImageReader(LOGO_PATH)
+    iw, ih = logo.getSize()
+    w = 300
+    h = w * ih / iw
+    c.saveState()
+    c.setFillAlpha(0.04)
+    c.drawImage(logo, (PAGE_W - w) / 2, (PAGE_H - h) / 2 - 20, width=w, height=h, mask="auto")
+    c.restoreState()
+
+
+class StudentReport:
+    """학생 한 명의 PDF"""
+
+    def __init__(self, path, doc_title, name, info, fields):
+        self.doc_title, self.name, self.info, self.fields = doc_title, name, info, fields
+        self.c = ReportCanvas(path, pagesize=A4, decorate=self.decorate, pageCompression=1)
+        self.c.setTitle(f"{doc_title} - {name}")
+        self.c.setSubject(doc_title)
+        self.c.setCreator(f"엑셀 PDF 생성기 {VER}")
+        self.page = 0
+        self.y = 0
+        self.gap = ITEM_GAP
+
+    # ---- 쪽 ----
+    def new_page(self):
+        if self.page:
+            self.c.showPage()
+        self.page += 1
+        draw_watermark(self.c)
+        if self.page == 1:
+            self.draw_title_block()
+            self.y = BODY_TOP_FIRST
+        else:
+            self.y = BODY_TOP
+
+    def draw_title_block(self):
+        c, top = self.c, PAGE_H - 62
+        c.setFillColor(P_ACCENT)
+        c.setFont(F_BOLD, 9.5)
+        c.drawString(MARGIN_X, top, self.fit(self.doc_title, F_BOLD, 9.5, CONTENT_W))
+        c.setFillColor(P_INK)
+        c.setFont(F_BOLD, 24)
+        c.drawString(MARGIN_X, top - 34, self.fit(self.name, F_BOLD, 24, CONTENT_W))
+        if self.info:
+            c.setFillColor(P_SOFT)
+            c.setFont(F_REG, 11)
+            c.drawString(MARGIN_X, top - 56, self.info)
+        c.setStrokeColor(P_INK)
+        c.setLineWidth(1.2)
+        c.line(MARGIN_X, top - 74, PAGE_W - MARGIN_X, top - 74)
+
+    def decorate(self, c, page, total):
+        """저장할 때 쪽마다: 2쪽부터 위쪽 한 줄 머리, 모든 쪽 아래 쪽수"""
         c.saveState()
-        c.setFillColor(Color(0, 0, 0, alpha=0.05))
-        c.setFont("NanumGothic", 12)
-        logo_width = logo_height = 400
-        x = (letter[0] - logo_width) / 2
-        y = (letter[1] - logo_height) / 2
-        c.drawImage(logo, x, y, width=logo_width, height=logo_height)
+        if page > 1:
+            y = PAGE_H - 50
+            c.setFont(F_BOLD, 9)
+            c.setFillColor(P_INK)
+            c.drawString(MARGIN_X, y, self.name)
+            if self.info:
+                c.setFont(F_REG, 9)
+                c.setFillColor(P_SOFT)
+                c.drawString(MARGIN_X + text_width(self.name, F_BOLD, 9) + 10, y, self.info)
+            c.setFont(F_REG, 9)
+            c.setFillColor(P_MUTED)
+            c.drawRightString(PAGE_W - MARGIN_X, y, self.fit(self.doc_title, F_REG, 9, CONTENT_W / 2))
+            c.setStrokeColor(P_LINE)
+            c.setLineWidth(0.6)
+            c.line(MARGIN_X, y - 10, PAGE_W - MARGIN_X, y - 10)
+        c.setFont(F_REG, 9)
+        c.setFillColor(P_SOFT)
+        c.drawCentredString(PAGE_W / 2, 36, f"{page} / {total}")
         c.restoreState()
 
+    @staticmethod
+    def fit(text, font, size, width):
+        if text_width(text, font, size) <= width:
+            return text
+        while text and text_width(text + "…", font, size) > width:
+            text = text[:-1]
+        return text + "…"
 
-def draw_header_dynamic(c, name, info_text, excel_filename):
-    """동적 정보를 표시하는 헤더"""
-    header_x, header_y = 100, 720
-    c.setFillColor(Color(0.8, 0.9, 1.0, alpha=0.8))
-    c.rect(header_x - 10, header_y - 35, 420, 70, fill=1)
-    c.setStrokeColor(Color(0.3, 0.5, 0.8, alpha=1))
-    c.setLineWidth(2)
-    c.rect(header_x - 10, header_y - 35, 420, 70)
+    # ---- 내용 ----
+    def draw_label(self, label, cont=False):
+        c = self.c
+        c.setFont(F_BOLD, LABEL_SIZE)
+        c.setFillColor(P_ACCENT)
+        label = self.fit(label, F_BOLD, LABEL_SIZE, CONTENT_W - 60)
+        c.drawString(MARGIN_X, self.y, label)
+        if cont:
+            c.setFont(F_REG, LABEL_SIZE)
+            c.setFillColor(P_MUTED)
+            c.drawString(MARGIN_X + text_width(label, F_BOLD, LABEL_SIZE) + 6, self.y, "(이어서)")
+        self.y -= LABEL_GAP
 
-    text_y = header_y - 20
-    c.setFillColor(Color(0.1, 0.3, 0.6, alpha=1))
-    c.setFont("NanumGothicBold", 15)
-    c.drawCentredString(header_x + 200, text_y + 25, f"{excel_filename} : {name}")
-    if info_text:
-        c.setFont("NanumGothic", 13)
-        c.drawCentredString(header_x + 200, text_y, info_text)
+    def draw_field(self, label, value, first):
+        """짧은 항목(한 줄)은 '제목 | 값' 한 줄로, 긴 항목은 제목 아래에 내용을 쓴다."""
+        c = self.c
+        short = ("\n" not in value and text_width(value, F_REG, BODY_SIZE) <= CONTENT_W - KEY_W
+                 and text_width(label, F_BOLD, LABEL_SIZE) <= KEY_W - 14)
+        lines = None if short else wrap_text(value, F_REG, BODY_SIZE, CONTENT_W)
+        # 쪽 끝에 제목만 외롭게 남지 않도록: 제목 + 내용 두 줄이 안 들어가면 다음 쪽
+        need = BODY_LEADING if short else LABEL_GAP + BODY_LEADING * min(len(lines), 2)
+        if self.y - need < BODY_BOTTOM:
+            self.new_page()
+        elif not first:  # 항목 사이 구분선: 앞 글자 아래와 이 제목 위의 한가운데
+            mid = self.y + self.gap / 2 + 2.5
+            c.setStrokeColor(P_LINE)
+            c.setLineWidth(0.6)
+            c.line(MARGIN_X, mid, PAGE_W - MARGIN_X, mid)
 
+        if short:
+            c.setFont(F_BOLD, LABEL_SIZE)
+            c.setFillColor(P_ACCENT)
+            c.drawString(MARGIN_X, self.y + 0.5, label)
+            c.setFont(F_REG, BODY_SIZE)
+            c.setFillColor(P_INK)
+            c.drawString(MARGIN_X + KEY_W, self.y, value)
+            self.gap = SHORT_GAP
+            self.y -= self.gap
+            return
 
-def draw_multilined_text(c, text, x, y, max_width, is_question=False, is_answer=False,
-                         header_func=None, header_args=()):
-    """텍스트를 여러 줄로 나누어 출력하고 적절한 간격 조정"""
-    words = str(text).split(" ")
-    lines, current = [], ""
-    for word in words:
-        test = current + (" " + word if current else word)
-        if pdfmetrics.stringWidth(test, "NanumGothic", 12) < max_width:
-            current = test
-        else:
-            lines.append(current)
-            current = word
-    lines.append(current)
+        self.draw_label(label)
+        for line in lines:
+            if self.y < BODY_BOTTOM:
+                self.new_page()
+                self.draw_label(label, cont=True)
+            if line:
+                c.setFont(F_REG, BODY_SIZE)
+                c.setFillColor(P_INK)
+                c.drawString(MARGIN_X, self.y, line)
+                self.y -= BODY_LEADING
+            else:  # 빈 줄(문단 사이)은 줄 간격의 60%만
+                self.y -= BODY_LEADING * 0.6
+        self.gap = ITEM_GAP
+        self.y += BODY_LEADING - self.gap
 
-    line_height = 25 if is_question else 22 if is_answer else 20
-    for line in lines:
-        if is_question:
-            c.setFillColor(Color(0.2, 0.6, 0.2, alpha=1))
-            c.setFont("NanumGothicBold", 13)
-        elif is_answer:
-            c.setFillColor(Color(0.1, 0.1, 0.1, alpha=1))
-            c.setFont("NanumGothic", 12)
-        else:
-            c.setFillColor(Color(0.3, 0.3, 0.3, alpha=1))
-            c.setFont("NanumGothic", 12)
-        c.drawString(x, y, line)
-        y -= line_height
-        if y < 80:  # 새 페이지 + 워터마크 + 헤더
-            c.showPage()
-            draw_watermark(c)
-            if header_func and header_args:
-                header_func(c, *header_args)
-            y = 650
-
-    if is_question:
-        y -= 15
-    elif is_answer:
-        y -= 25
-    return y
+    def build(self):
+        self.new_page()
+        for i, (label, value) in enumerate(self.fields):
+            self.draw_field(label, value, first=(i == 0))
+        self.c.showPage()
+        self.c.save()
 
 
 def write_pdf(path, item, columns, excel_filename):
-    """학생 한 명(엑셀 한 줄)의 PDF 를 만든다."""
-    row = item["row"]
-    info = " ".join(p for p in (
+    """학생 한 명(엑셀 한 줄)의 PDF 를 만든다. 이름·학번·학년·반·번호는 머리에 있으므로 본문에서 뺀다."""
+    row, hide = item["row"], item["hide"]
+    place = " ".join(p for p in (
         f"{item['grade']}학년" if item["grade"] is not None else "",
         f"{item['cls']}반" if item["cls"] is not None else "",
         f"{item['num']}번" if item["num"] is not None else "") if p)
-    header = (item["name"], info, excel_filename)
-
-    c = canvas.Canvas(path, pagesize=letter)
-    draw_watermark(c)
-    draw_header_dynamic(c, *header)
-    y = 650
+    info = "   ·   ".join(p for p in (f"학번 {item['sid']}" if item["sid"] else "", place) if p)
+    fields = []
     for column in columns:
-        if pd.notna(row[column]):
-            y = draw_multilined_text(c, f"{column}:", 100, y, 480, is_question=True,
-                                     header_func=draw_header_dynamic, header_args=header)
-            y = draw_multilined_text(c, str(row[column]), 100, y, 480, is_answer=True,
-                                     header_func=draw_header_dynamic, header_args=header)
-            if y < 120:
-                c.showPage()
-                draw_watermark(c)
-                draw_header_dynamic(c, *header)
-                y = 650
-    c.save()
+        if column in hide or pd.isna(row[column]):
+            continue
+        value = format_value(row[column])
+        if value:
+            fields.append((str(column), value))
+    StudentReport(path, excel_filename, item["name"], info, fields).build()
 
 
 # ======================= 엑셀 → 만들 PDF 목록 =======================
@@ -217,6 +377,9 @@ def plan_rows(df):
     grade_col = next((k for k in GRADE_KEYS if k in df.columns), None)
     has_class, has_number = "반" in df.columns, "번호" in df.columns
     id_col = next((k for k in STUDENT_ID_KEYS if k in df.columns), None)
+    # PDF 머리에 이미 나오는 열은 본문에서 뺀다
+    hide = {c for c in (name_col, grade_col, id_col, "반" if has_class else None,
+                        "번호" if has_number else None) if c}
 
     items = []
     for _, row in df.iterrows():
@@ -250,8 +413,8 @@ def plan_rows(df):
             file = f"{grade}학년_{name}.pdf"
         else:
             file = f"{name}.pdf"
-        items.append({"row": row, "name": name, "grade": grade, "cls": cls, "num": num,
-                      "file": safe(file), "state": "ok" if name else "skip"})
+        items.append({"row": row, "name": name, "grade": grade, "cls": cls, "num": num, "sid": sid,
+                      "hide": hide, "file": safe(file), "state": "ok" if name else "skip"})
 
     # 같은 파일 이름이 둘 이상이면(동명이인 등) 서로 덮어쓰므로 만들지 않는다
     counts = Counter(it["file"] for it in items if it["state"] == "ok")
