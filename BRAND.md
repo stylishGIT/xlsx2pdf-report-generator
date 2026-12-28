@@ -17,7 +17,7 @@
 4. **구역은 각진 흰 패널로 나눈다.** 연회색 바탕 위에 모서리가 직각인 흰 패널을 놓고, 테두리는 아주 옅은 1px 선만 쓴다. 둥근 모서리 패널, 그림자, 그라디언트는 쓰지 않는다.
 5. **체크박스·라디오는 쓰지 않는다.** 켜고 끄는 것은 토글 스위치, 하나를 고르는 것은 세그먼트 버튼으로 한다.
 6. **자주 쓰는 도구는 아이콘으로.** 되돌리기·새로고침처럼 누구나 아는 동작은 글자 버튼 대신 아이콘 버튼과 툴팁으로 만든다.
-7. **제목은 한 번만 보인다.** 윈도우 제목줄의 글자는 숨기고, 화면 안의 큰 제목만 남긴다.
+7. **제목줄에는 아이콘 + 프로그램 이름.** 윈도우 제목줄 왼쪽 위에 앱 아이콘과 프로그램 이름(예: `엑셀2PDF 보고서 생성기`)을 보인다. 버전은 넣지 않는다(화면 왼쪽 아래에 표시). 화면 안의 큰 제목은 프로그램 이름이 아니라 지금 하는 일(예: `PDF 생성`)로 해서 같은 말이 두 번 보이지 않게 한다.
 8. **이모지는 쓰지 않는다.** 아이콘은 Segoe Fluent Icons 이거나 직접 그린 단색 아이콘으로 한다.
 
 ---
@@ -124,7 +124,7 @@ def load_private_fonts():
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│ [앱아이콘]                                          ─   □   ✕      │ ← 제목줄: 글자 숨김, 색 = APP_BG
+│ [앱아이콘] 프로그램 이름                            ─   □   ✕      │ ← 제목줄: 아이콘 + 이름, 색 = APP_BG
 │ ┌─ 폴더 ───────────────┐   사진 정리                        ⟳   ⮌  │ ← 큰 제목 + 아이콘 도구
 │ │ 📁 이름 (크게)  변경 │   ┌─────┐┌─────┐┌─────┐┌─────┐            │
 │ │    경로 (작게)       │   │ 7   ││ 6   ││ 1   ││ 0   │            │ ← 통계 타일 4개
@@ -300,24 +300,22 @@ def draw_undo_icon(size, color="#111827", k=4):
 
 ## 7. 창 다듬기
 
-### 제목줄 글자 숨기기 + 색 맞추기 (Windows 11)
+### 제목줄: 아이콘 + 프로그램 이름, 색 맞추기 (Windows 11)
 
 ```python
 def style_title_bar(root):
     try:
         root.update_idletasks()
         hwnd = int(root.wm_frame(), 16)
-        class WTA_OPTIONS(ctypes.Structure):
-            _fields_ = [("dwFlags", ctypes.c_uint32), ("dwMask", ctypes.c_uint32)]
-        opt = WTA_OPTIONS(0x1 | 0x2, 0x1 | 0x2)   # 제목 글자 안 그림 | 아이콘 안 그림
-        ctypes.windll.uxtheme.SetWindowThemeAttribute(hwnd, 1, ctypes.byref(opt), ctypes.sizeof(opt))
-        r, g, b = (int(APP_BG[i:i + 2], 16) for i in (1, 3, 5))
-        color = ctypes.c_uint32(r | (g << 8) | (b << 16))
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), 4)  # 제목줄 색
+        def rgb(hex_color):
+            r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+            return ctypes.c_uint32(r | (g << 8) | (b << 16))
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(rgb(APP_BG)), 4)  # 제목줄 바탕
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(rgb(INK)), 4)     # 제목줄 글자
     except Exception:
         pass
 
-root.title("사진 정리")                         # 작업 표시줄·Alt+Tab 에는 이름이 그대로 보임
+root.title("엑셀2PDF 보고서 생성기")            # 제목줄·작업 표시줄·Alt+Tab 에 같은 이름 (버전 없이)
 root.after(0, lambda: style_title_bar(root))
 ```
 
@@ -355,6 +353,6 @@ root.after(0, lambda: style_title_bar(root))
    - 꼭 필요한 설명은 짧은 말로 크게(12pt 이상) 보이는가
    - 체크박스·라디오 대신 스위치·세그먼트를 썼는가
    - 아이콘 버튼마다 툴팁이 있는가
-   - 제목이 제목줄과 화면에 두 번 보이지 않는가
+   - 제목줄에 아이콘과 프로그램 이름이 보이고, 화면 안 큰 제목과 같은 말이 아닌가
    - 창을 최소 크기로 줄여도 글자가 잘리지 않는가
    - 가만히 있을 때 CPU 사용이 0 에 가까운가

@@ -851,18 +851,16 @@ class Theme:
 
 
 def style_title_bar(root):
-    """제목줄 글자·아이콘은 그리지 않고(작업 표시줄에는 이름 그대로), 색을 앱 바탕과 맞춘다."""
+    """제목줄: 왼쪽 위에 앱 아이콘 + 프로그램 이름을 보이고, 바탕색은 앱 바탕과, 글자색은 INK 와 맞춘다."""
     try:
         root.update_idletasks()
         hwnd = int(root.wm_frame(), 16)
 
-        class WTA_OPTIONS(ctypes.Structure):
-            _fields_ = [("dwFlags", ctypes.c_uint32), ("dwMask", ctypes.c_uint32)]
-        opt = WTA_OPTIONS(0x1 | 0x2, 0x1 | 0x2)
-        ctypes.windll.uxtheme.SetWindowThemeAttribute(hwnd, 1, ctypes.byref(opt), ctypes.sizeof(opt))
-        r, g, b = (int(APP_BG[i:i + 2], 16) for i in (1, 3, 5))
-        color = ctypes.c_uint32(r | (g << 8) | (b << 16))
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), 4)
+        def rgb(hex_color):
+            r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+            return ctypes.c_uint32(r | (g << 8) | (b << 16))
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(rgb(APP_BG)), 4)  # 제목줄 바탕
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(rgb(INK)), 4)     # 제목줄 글자
     except Exception:
         pass
 
@@ -1026,7 +1024,7 @@ class StatTile(Card):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title(f"{APP_NAME_KO} {VER}")
+        root.title(APP_NAME_KO)  # 제목줄: "엑셀2PDF 보고서 생성기" (버전은 화면 왼쪽 아래)
         root.configure(bg=APP_BG)
         self.theme = Theme(root)
         S = self.theme.S
