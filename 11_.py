@@ -1,11 +1,12 @@
-# 빌드 (이 폴더에서): pyinstaller --noconfirm --onefile --windowed --name "Xlsx2Pdf_V11" --icon=app.ico --add-data="app.ico;." --add-data="logo.png;." --add-data="NanumGothic.ttf;." --add-data="NanumGothicBold.ttf;." --add-data="fonts;fonts" --hidden-import=openpyxl "11_.py"
+# 빌드 (이 폴더에서): pyinstaller --noconfirm --onefile --windowed --name "엑셀2PDF 보고서 생성기 v12" --icon=app.ico --add-data="app.ico;." --add-data="logo.png;." --add-data="NanumGothic.ttf;." --add-data="NanumGothicBold.ttf;." --add-data="fonts;fonts" --hidden-import=openpyxl "11_.py"
 #   기본 로고(logo.png)를 exe 안에 넣는다. exe 옆에 logo.png 가 있으면 그것을 먼저 쓴다.
 # 아이콘을 바꾸려면 make_icon.py 를 고친 뒤 실행 → app.ico
 """
-Xlsx2Pdf report generator (엑셀2PDF 보고서 생성기) — V11
+Xlsx2Pdf report generator (엑셀2PDF 보고서 생성기) — V12
 엑셀 한 줄 = 학생 한 명의 PDF 보고서 (Tkinter)
   V11: 워터마크에 기본 로고 대신 내 그림(기본 로고만큼 옅게 맞춤)을 쓸 수 있고,
        학생별 PDF 대신 학번 순서로 이어 붙인 PDF 한 개로도 만들 수 있다.
+  V12: 기본 로고를 exe 에 넣고, 고른 내 그림을 다음 실행 때도 기억한다. 설명 문구를 줄였다.
 
 화면 디자인은 같은 폴더의 BRAND.md 기준을 따른다.
   왼쪽: 엑셀 / 저장 / PDF 설정 카드
@@ -44,7 +45,7 @@ from reportlab.pdfgen import canvas
 
 APP_NAME = "Xlsx2Pdf report generator"
 APP_NAME_KO = "엑셀2PDF 보고서 생성기"
-VER = "V11"
+VER = "V12"
 
 # 화면 배율(125%, 150%)에서 글자가 흐릿하지 않도록
 try:

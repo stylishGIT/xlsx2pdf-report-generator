@@ -44,7 +44,7 @@
 
 ## 내려받기와 실행
 
-1. 이 저장소의 **[Releases](../../releases)** 에서 최신 exe(예: `Xlsx2Pdf_V11.exe`)를 내려받습니다.
+1. 이 저장소의 **[Releases](../../releases)** 에서 최신 exe(예: `엑셀2PDF 보고서 생성기 v12.exe`)를 내려받습니다.
 2. 내려받은 exe 를 더블클릭하면 바로 실행됩니다. 설치 과정은 없습니다.
 
 > **"Windows의 PC 보호" 창이 뜨면**
@@ -298,12 +298,12 @@ python 11_.py
 
 ```bash
 pip install pyinstaller
-pyinstaller --noconfirm --onefile --windowed --name "Xlsx2Pdf_V11" --icon=app.ico ^
+pyinstaller --noconfirm --onefile --windowed --name "엑셀2PDF 보고서 생성기 v12" --icon=app.ico ^
   --add-data="app.ico;." --add-data="logo.png;." --add-data="NanumGothic.ttf;." --add-data="NanumGothicBold.ttf;." ^
   --add-data="fonts;fonts" --hidden-import=openpyxl 11_.py
 ```
 
-- 결과물: `dist\Xlsx2Pdf_V11.exe`
+- 결과물: `dist\엑셀2PDF 보고서 생성기 v12.exe`
 - `logo.png`(기본 로고)는 이 저장소에 올리지 않으므로 직접 준비해 두고 빌드합니다. 없으면 `--add-data="logo.png;."` 를 빼고 빌드하세요 (그때는 exe 옆의 `logo.png` 를 씁니다).
 - 아이콘을 바꾸려면 `make_icon.py` 를 고친 뒤 `python make_icon.py` 로 `app.ico` 를 다시 만듭니다.
 
@@ -313,7 +313,7 @@ pyinstaller --noconfirm --onefile --windowed --name "Xlsx2Pdf_V11" --icon=app.ic
 
 | 파일 | 설명 |
 |---|---|
-| `11_.py` | 프로그램 본체 (V11: 내 그림 워터마크, 한 파일로 합치기) |
+| `11_.py` | 프로그램 본체 (V12: 내 그림 워터마크, 한 파일로 합치기, 기본 로고 포함) |
 | `10_디자인 기준 적용.py` | 이전 버전 (V10) |
 | `make_icon.py` | 앱 아이콘(`app.ico`, `app.png`) 만드는 스크립트 |
 | `app.ico`, `app.png` | 앱 아이콘 |
