@@ -182,6 +182,32 @@ def safe(name):
     return re.sub(r'[\\/:*?"<>|]', "_", name)
 
 
+STUDENT_ID_KEYS = ["학번"]
+
+
+def id_text(v):
+    """학번 칸 값을 글자로: 10101.0 → '10101', ' 10101 ' → '10101', 빈칸 → ''"""
+    if pd.isna(v):
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v).strip()
+
+
+def split_student_id(text):
+    """학번을 (학년, 반, 번호)로 나눈다. 못 나누면 None.
+    5자리 10101 → 1학년 01반 01번 / 4자리 1101 → 1학년 1반 01번 (반이 한 자리인 학교)"""
+    if not text.isdigit():
+        return None
+    if len(text) == 5:
+        g, c, n = int(text[0]), int(text[1:3]), int(text[3:])
+    elif len(text) == 4:
+        g, c, n = int(text[0]), int(text[1]), int(text[2:])
+    else:
+        return None
+    return (g, c, n) if g and c and n else None
+
+
 def plan_rows(df):
     """엑셀 각 줄을 만들 PDF 로 바꾼다. 이름 열이 없으면 None.
     state: ok(만들 것) / skip(이름 없음) / dup(파일 이름이 겹침) / done / error"""
@@ -190,6 +216,7 @@ def plan_rows(df):
         return None
     grade_col = next((k for k in GRADE_KEYS if k in df.columns), None)
     has_class, has_number = "반" in df.columns, "번호" in df.columns
+    id_col = next((k for k in STUDENT_ID_KEYS if k in df.columns), None)
 
     items = []
     for _, row in df.iterrows():
@@ -205,10 +232,20 @@ def plan_rows(df):
         if has_number and pd.notna(row["번호"]):
             num = to_int(row["번호"])
 
+        # 학년·반·번호 열이 없거나 비어 있으면 학번에서 채운다 (열에 값이 있으면 그 값이 먼저)
+        sid = id_text(row[id_col]) if id_col else ""
+        parts = split_student_id(sid) if sid else None
+        if parts:
+            grade = parts[0] if grade is None else grade
+            cls = parts[1] if cls is None else cls
+            num = parts[2] if num is None else num
+
         if grade is not None and cls is not None and num is not None:
             file = f"{grade}학년{cls:02d}반{num:02d}번_{name}.pdf"
         elif cls is not None and num is not None:
             file = f"{cls:02d}반{num:02d}번_{name}.pdf"
+        elif sid:  # 나눌 수 없는 학번(예: 2024001)은 그대로 앞에 붙여 동명이인을 구분
+            file = f"{sid}_{name}.pdf"
         elif grade is not None and cls is None:
             file = f"{grade}학년_{name}.pdf"
         else:
@@ -1038,7 +1075,7 @@ class App:
         dup = sum(it["state"] == "dup" for it in self.items)
         n = len(self.todo())
         if dup:
-            self.set_status(f"이름 겹침 {dup}개 · 학년·반·번호 필요", DANGER)
+            self.set_status(f"이름 겹침 {dup}개 · 학번이나 학년·반·번호 필요", DANGER)
         elif not self.out_dir():
             self.set_status("저장할 폴더 선택", WARNING)
         elif n:
