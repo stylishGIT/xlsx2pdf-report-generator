@@ -255,8 +255,8 @@ PDF 맨 위의 문서 제목에는 **엑셀 파일 이름(확장자 빼고)** �
 - 패키지: `pandas`, `openpyxl`, `reportlab`, `pillow`
 
 ```bash
-git clone <이 저장소 주소>
-cd <저장소 폴더>
+git clone https://github.com/stylishGIT/xlsx2pdf-report-generator.git
+cd xlsx2pdf-report-generator
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
