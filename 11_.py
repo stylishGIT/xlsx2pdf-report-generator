@@ -1,5 +1,5 @@
 # 빌드 (이 폴더에서): pyinstaller --noconfirm --onefile --windowed --name "Xlsx2Pdf_V11" --icon=app.ico --add-data="app.ico;." --add-data="logo.png;." --add-data="NanumGothic.ttf;." --add-data="NanumGothicBold.ttf;." --add-data="fonts;fonts" --hidden-import=openpyxl "11_.py"
-#   logo.png 가 없으면 --add-data="logo.png;." 를 빼고 빌드 (exe 옆에 logo.png 를 두어도 워터마크로 쓴다)
+#   기본 로고(logo.png)를 exe 안에 넣는다. exe 옆에 logo.png 가 있으면 그것을 먼저 쓴다.
 # 아이콘을 바꾸려면 make_icon.py 를 고친 뒤 실행 → app.ico
 """
 Xlsx2Pdf report generator (엑셀2PDF 보고서 생성기) — V11
@@ -18,6 +18,7 @@ import ctypes
 import datetime
 import glob
 import io
+import json
 import os
 import platform
 import queue
@@ -72,6 +73,26 @@ LOGO_PATH = next((p for p in (os.path.join(app_dir(), "logo.png"), resource_path
                   if os.path.exists(p)), resource_path("logo.png"))
 FONT_DIR = resource_path("fonts")
 OUT_NAME = "PDF_output"
+# 다음 실행 때도 쓰는 설정 (워터마크·내 그림): %APPDATA%\Xlsx2Pdf\settings.json
+SETTINGS_PATH = os.path.join(os.environ.get("APPDATA") or app_dir(), "Xlsx2Pdf", "settings.json")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_settings(data):
+    try:
+        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+        with open(SETTINGS_PATH, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
 
 try:
     pdfmetrics.registerFont(TTFont("NanumGothic", resource_path("NanumGothic.ttf")))
@@ -535,25 +556,18 @@ def plan_rows(df):
 
 
 class ReadProblem(Exception):
-    """엑셀을 읽지 못한 이유. title = 짧은 제목, detail = 원인과 고치는 방법, tech = 원래 오류 문구"""
+    """엑셀을 읽지 못한 이유. title = 문제, detail = 짧은 해결 방법, tech = 원래 오류 문구(복사용)"""
 
     def __init__(self, title, detail, tech=""):
         super().__init__(title)
         self.title, self.detail, self.tech = title, detail, tech
 
 
-RESAVE = "엑셀에서 파일을 연 뒤 [파일] → [다른 이름으로 저장] → 'Excel 통합 문서(*.xlsx)'로 저장하고 다시 선택하세요."
-
-
-def sheet_names(path):
-    try:
-        return pd.ExcelFile(path).sheet_names
-    except Exception:
-        return []
+RESAVE = "엑셀에서 .xlsx 로 다시 저장"
 
 
 def explain_read_error(path, e):
-    """엑셀 읽기 오류를 사람이 이해할 수 있는 원인과 해결 방법으로 바꾼다."""
+    """엑셀 읽기 오류를 짧은 문제 + 해결 방법으로 바꾼다."""
     tech = f"{type(e).__name__}: {e}"[:400]
     ext = os.path.splitext(path)[1].lower()
     try:
@@ -564,86 +578,50 @@ def explain_read_error(path, e):
         size, head = None, b""
 
     if isinstance(e, FileNotFoundError) or size is None and not isinstance(e, PermissionError):
-        return ReadProblem("파일을 찾을 수 없어요",
-                           "파일이 옮겨졌거나 이름이 바뀌었거나 지워졌어요.\n"
-                           "USB·네트워크 드라이브의 파일이라면 연결되어 있는지 확인하세요.", tech)
+        return ReadProblem("파일을 찾을 수 없어요", "다시 선택", tech)
     if isinstance(e, PermissionError):
-        return ReadProblem("파일을 열 수 없어요",
-                           "다른 프로그램(엑셀, 한셀 등)이 이 파일을 쓰고 있거나 읽기 권한이 없어요.\n"
-                           "파일을 닫은 뒤 오른쪽 위 새로고침 버튼으로 다시 읽으세요.\n"
-                           "OneDrive·구글 드라이브 폴더라면 파일이 다 내려받아졌는지도 확인하세요.", tech)
+        return ReadProblem("파일을 열 수 없어요", "엑셀을 닫고 새로고침", tech)
     if size == 0:
-        return ReadProblem("빈 파일이에요",
-                           "파일 크기가 0바이트라 읽을 내용이 없어요.\n"
-                           "저장이 끝나기 전에 복사됐거나 내려받기가 실패한 파일일 수 있어요.", tech)
+        return ReadProblem("빈 파일이에요", "원본 다시 받기", tech)
     low = head.lstrip().lower()
     if low.startswith((b"<", b"\xef\xbb\xbf<")) or b"<html" in low or b"<table" in low:
-        return ReadProblem("진짜 엑셀 파일이 아니에요",
-                           "이름만 엑셀(.xls/.xlsx)이고 속은 웹 페이지(HTML) 형식이에요.\n"
-                           "나이스(NEIS) 등 웹사이트에서 내려받은 파일이 이런 경우가 많아요.\n" + RESAVE, tech)
+        return ReadProblem("웹 문서 형식이에요", RESAVE, tech)  # 나이스(NEIS) 등에서 받은 파일
     if head.startswith(b"\xD0\xCF\x11\xE0"):  # 옛 .xls 또는 암호·문서보안이 걸린 파일의 형식
         if ext in (".xlsx", ".xlsm"):
-            return ReadProblem("암호나 문서 보안이 걸린 파일이에요",
-                               "파일에 열기 암호가 있거나 문서 보안(DRM)이 적용되어 내용을 읽을 수 없어요.\n"
-                               "엑셀에서 열어 [파일] → [정보] → [통합 문서 보호]에서 암호를 지우고 저장하거나,\n"
-                               "문서 보안 프로그램에서 보안을 해제한 사본을 만들어 선택하세요.", tech)
-        return ReadProblem("옛 엑셀 형식(.xls)이에요",
-                           "이 프로그램은 .xlsx 형식만 읽을 수 있어요.\n" + RESAVE, tech)
+            return ReadProblem("암호·보안이 걸린 파일이에요", "보안 해제 후 다시 저장", tech)
+        return ReadProblem("옛 엑셀 형식(.xls)이에요", RESAVE, tech)
     if not head.startswith(b"PK"):
-        return ReadProblem("엑셀 파일이 아니에요",
-                           "엑셀(.xlsx) 형식으로 알아볼 수 없는 파일이에요.\n"
-                           "CSV·한셀(.cell) 등 다른 형식이라면 엑셀에서 열어 .xlsx로 저장하세요.\n" + RESAVE, tech)
+        return ReadProblem("엑셀 파일이 아니에요", RESAVE, tech)
     if "zip" in str(e).lower() or "badzip" in type(e).__name__.lower():
-        return ReadProblem("파일이 손상됐어요",
-                           "엑셀 파일 내부가 깨져 있어 읽을 수 없어요.\n"
-                           "엑셀에서 열리는지 확인하고, 열리면 " + RESAVE.split("뒤 ", 1)[1], tech)
-    return ReadProblem("엑셀을 읽는 중 문제가 생겼어요",
-                       "파일이 손상됐거나 이 프로그램이 지원하지 않는 내용이 들어 있을 수 있어요.\n"
-                       "병합된 셀·그림·필터가 많은 파일이라면 값만 새 파일에 붙여 넣어 저장해 보세요.\n" + RESAVE, tech)
+        return ReadProblem("파일이 손상됐어요", RESAVE, tech)
+    return ReadProblem("엑셀을 읽지 못했어요", "값만 새 파일에 붙여 넣어 저장", tech)
 
 
 def read_items(path):
     """엑셀을 읽어 (df, 만들 PDF 목록)을 돌려준다. 실패하면 ReadProblem."""
     if not os.path.isfile(path):
-        raise ReadProblem("파일을 찾을 수 없어요",
-                          "파일이 옮겨졌거나 이름이 바뀌었거나 지워졌어요.\n"
-                          f"찾은 위치: {os.path.normpath(path)}")
+        raise ReadProblem("파일을 찾을 수 없어요", "다시 선택")
     try:
         df = pd.read_excel(path)
     except Exception as e:
         raise explain_read_error(path, e) from e
 
     df.columns = [str(c).strip() for c in df.columns]  # "이름 " 처럼 빈칸이 붙은 열 제목도 알아보게
-    sheets = sheet_names(path)
-    first = f"첫 번째 시트('{sheets[0]}')" if sheets else "첫 번째 시트"
-    others = f"\n다른 시트({', '.join(sheets[1:4])}{' 등' if len(sheets) > 4 else ''})에 표가 있다면 " \
-             "그 시트를 맨 앞으로 옮겨 저장하세요." if len(sheets) > 1 else ""
-
     if df.empty and len(df.columns) == 0:
-        raise ReadProblem("내용이 없는 엑셀이에요",
-                          f"이 프로그램은 {first}만 읽는데, 그 시트가 비어 있어요." + others)
+        raise ReadProblem("첫 번째 시트가 비어 있어요", "표를 첫 번째 시트로")
     try:
         items = plan_rows(df)
     except Exception as e:
-        raise ReadProblem("표 내용을 처리하지 못했어요",
-                          "학년·반·번호 열에 예상하지 못한 값이 있을 수 있어요.\n"
-                          "숫자가 들어가야 할 칸에 글자나 수식 오류(#N/A 등)가 없는지 확인하세요.",
+        raise ReadProblem("표를 처리하지 못했어요", "학년·반·번호 칸 확인",
                           f"{type(e).__name__}: {e}"[:400]) from e
     if items is None:
-        cols = [c for c in df.columns]
+        cols = list(df.columns)
         unnamed = sum(c.startswith("Unnamed") for c in cols)
-        shown = ", ".join(c for c in cols if not c.startswith("Unnamed"))[:200] or "(없음)"
-        if unnamed >= max(1, len(cols) // 2):
-            why = ("1행이 표의 열 제목(이름, 학년 등)이 아닌 것 같아요.\n"
-                   "표 위에 제목·날짜 같은 줄이 있다면 지워서 열 제목이 1행에 오게 하세요.")
-        else:
-            why = "학생 이름이 들어 있는 열을 찾지 못했어요."
-        raise ReadProblem("이름 열을 찾지 못했어요",
-                          f"{why}\n열 제목이 다음 중 하나여야 해요: {', '.join(NAME_KEYS)}\n"
-                          f"지금 {first}의 열 제목: {shown}" + others)
+        if unnamed >= max(1, len(cols) // 2):  # 표 위에 제목 줄이 있는 경우
+            raise ReadProblem("1행이 열 제목이 아니에요", "표 위의 줄 지우기")
+        raise ReadProblem("이름 열이 없어요", "열 제목을 '이름'으로")
     if not items:
-        raise ReadProblem("학생이 한 명도 없어요",
-                          f"열 제목은 찾았지만 {first}에 학생 줄이 없어요." + others)
+        raise ReadProblem("학생이 없어요", "표를 첫 번째 시트로")
     return df, items
 
 
@@ -774,7 +752,7 @@ class Theme:
         for surface, bg in (("", APP_BG), ("Card.", CARD)):
             s.configure(f"{surface}Title.TLabel", background=bg, font=f(20, "bold"))
             s.configure(f"{surface}Head.TLabel", background=bg, font=f(12, "semibold"))
-            s.configure(f"{surface}Soft.TLabel", background=bg, foreground=INK_SOFT, font=f(9))
+            s.configure(f"{surface}Soft.TLabel", background=bg, foreground=INK_SOFT, font=f(10))
             s.configure(f"{surface}Icon.TLabel", background=bg, foreground=PRIMARY, font=(ICON_FONT, 14))
         s.configure("Num.TLabel", background=CARD, font=f(22, "bold"))
         s.configure("NumWarn.TLabel", background=CARD, foreground=WARNING, font=f(22, "bold"))
@@ -782,8 +760,8 @@ class Theme:
         s.configure("Big.TLabel", background=CARD, font=f(13, "semibold"))
         s.configure("BigIcon.TLabel", background=CARD, foreground="#C3C8D0", font=(ICON_FONT, 40))
         s.configure("BigIconWarn.TLabel", background=CARD, foreground=WARNING, font=(ICON_FONT, 40))
-        s.configure("Detail.TLabel", background=CARD, foreground=INK_SOFT, font=f(10))
-        s.configure("Tech.TLabel", background=CARD, foreground=INK_MUTED, font=f(9))
+        s.configure("Detail.TLabel", background=CARD, foreground=INK_SOFT, font=f(12, "semibold"))
+        s.configure("StatLabel.TLabel", background=CARD, foreground=INK_SOFT, font=f(11))
         s.configure("Status.TLabel", background=APP_BG, font=f(11, "semibold"))
 
         # 버튼: Accent(핵심) / Danger(중지) / Soft(보조) / Ghost(글자만)
@@ -1034,7 +1012,7 @@ class StatTile(Card):
         super().__init__(parent, pad=(18, 12))
         self.num = ttk.Label(self, text="–", style="Num.TLabel")
         self.num.pack(anchor="w")
-        self.label = ttk.Label(self, text=label, style="Card.Soft.TLabel")
+        self.label = ttk.Label(self, text=label, style="StatLabel.TLabel")
         self.label.pack(anchor="w")
 
     def set(self, value, warn=False, label=None):
@@ -1058,9 +1036,20 @@ class App:
         self.dest_mode = tk.StringVar(value="same")
         self.dest = tk.StringVar()
         self.has_logo = os.path.exists(LOGO_PATH)
-        self.watermark = tk.BooleanVar(value=self.has_logo)
-        self.logo_mode = tk.StringVar(value="default" if self.has_logo else "custom")
-        self.logo_file = tk.StringVar()
+        saved = load_settings()
+        saved_file = saved.get("logo_file") or ""
+        if not (isinstance(saved_file, str) and os.path.isfile(saved_file)):
+            saved_file = ""  # 그림이 옮겨졌거나 지워졌으면 잊는다
+        mode = saved.get("logo_mode")
+        if mode == "custom" and not saved_file or mode not in ("default", "custom"):
+            mode = None
+        mode = mode or ("default" if self.has_logo else "custom")
+        if mode == "default" and not self.has_logo:
+            mode = "custom"
+        self.watermark = tk.BooleanVar(value=bool(saved.get("watermark", self.has_logo)) and
+                                       (mode == "default" or bool(saved_file)))
+        self.logo_mode = tk.StringVar(value=mode)
+        self.logo_file = tk.StringVar(value=saved_file)
         self.output_mode = tk.StringVar(value="each")   # each: 학생별 파일 / one: 한 파일로
         self.open_after = tk.BooleanVar(value=True)
 
@@ -1116,9 +1105,7 @@ class App:
         ttk.Label(card, text="PDF", style="Card.Head.TLabel").pack(anchor="w", pady=(0, px(8)))
         self.out_seg = Segmented(card, self.output_mode, [("each", "학생별 파일"), ("one", "한 파일로")],
                                  self.on_output_mode)
-        self.out_seg.pack(fill="x")
-        self.out_hint = ttk.Label(card, style="Card.Soft.TLabel")
-        self.out_hint.pack(anchor="w", pady=(px(6), px(8)))
+        self.out_seg.pack(fill="x", pady=(0, px(10)))
         self.wm_switch = ttk.Checkbutton(card, text="  로고 워터마크", variable=self.watermark,
                                          style="Switch.TCheckbutton", command=self.on_logo_change)
         self.wm_switch.pack(anchor="w")
@@ -1128,7 +1115,6 @@ class App:
                                   self.on_logo_change)
         self.logo_seg.pack(fill="x")
         self.logo_tile = PathTile(self.logo_box, self.logo_file, self.pick_logo, "로고 그림 선택", icon=IC_PHOTO)
-        self.logo_hint = ttk.Label(self.logo_box, text="기본 로고만큼 옅게 맞춰 넣어요", style="Card.Soft.TLabel")
         self.open_switch = ttk.Checkbutton(card, text="  끝나면 폴더 열기", variable=self.open_after,
                                            style="Switch.TCheckbutton")
         self.open_switch.pack(anchor="w")
@@ -1196,8 +1182,7 @@ class App:
         self.empty_text = ttk.Label(self.empty, style="Big.TLabel", justify="center")
         self.empty_text.pack(pady=(px(10), 0))
         # 읽기 실패 때만: 원인·해결 방법(자세히) + 원래 오류 문구(작게)
-        self.empty_detail = ttk.Label(self.empty, style="Detail.TLabel", justify="left", wraplength=px(560))
-        self.empty_tech = ttk.Label(self.empty, style="Tech.TLabel", justify="left", wraplength=px(560))
+        self.empty_detail = ttk.Label(self.empty, style="Detail.TLabel", justify="center")
         self.empty_btns = ttk.Frame(self.empty, style="Surface.TFrame")
         self.empty_btns.pack(pady=(px(16), 0))
         self.empty_btn = ttk.Button(self.empty_btns, text="엑셀 선택", style="Card.Accent.TButton",
@@ -1225,12 +1210,12 @@ class App:
 
     # ---------- 빈 화면 ----------
     def show_empty(self, text, button="엑셀 선택", problem=None):
-        """빈 화면. problem(ReadProblem)이 있으면 원인·해결 방법과 원래 오류 문구까지 보여준다."""
+        """빈 화면. problem(ReadProblem)이 있으면 해결 방법 한 줄을 보여준다 (원래 오류 문구는 복사에만)."""
         self.tree.delete(*self.tree.get_children())
         px = self.theme.px
         self.empty_text.configure(text=text)
         self.empty_btn.configure(text=button)
-        for w in (self.empty_detail, self.empty_tech, self.copy_btn):
+        for w in (self.empty_detail, self.copy_btn):
             w.pack_forget()
         self.empty_btns.pack_forget()
         self.empty_icon.configure(text="\uE7BA" if problem else IC_DOC,  # 경고 / 문서
@@ -1238,10 +1223,7 @@ class App:
         self.problem_text = ""
         if problem:
             self.empty_detail.configure(text=problem.detail)
-            self.empty_detail.pack(pady=(px(12), 0))
-            if problem.tech:
-                self.empty_tech.configure(text=f"오류 문구: {problem.tech}")
-                self.empty_tech.pack(pady=(px(10), 0))
+            self.empty_detail.pack(pady=(px(8), 0))
             self.problem_text = "\n".join(p for p in (
                 f"파일: {self.excel.get().strip()}", problem.title, problem.detail,
                 f"오류 문구: {problem.tech}" if problem.tech else "") if p)
@@ -1281,7 +1263,6 @@ class App:
         return self.output_mode.get() == "one"
 
     def on_output_mode(self, initial=False):
-        self.out_hint.configure(text="학번 순서로 이어 붙인 PDF 한 개" if self.combined() else "학생마다 PDF 한 개")
         if initial:
             return
         self.sync_dup()
@@ -1308,12 +1289,16 @@ class App:
             self.logo_box.pack_forget()
         if self.logo_mode.get() == "custom":
             self.logo_tile.pack(fill="x", pady=(px(10), 0))
-            self.logo_hint.pack(anchor="w", pady=(px(4), 0))
         else:
             self.logo_tile.pack_forget()
-            self.logo_hint.pack_forget()
         if not initial:
+            self.remember_logo()
             self.update_idle_status()
+
+    def remember_logo(self):
+        """워터마크 설정을 다음 실행 때도 쓰도록 저장"""
+        save_settings({**load_settings(), "watermark": self.watermark.get(), "logo_mode": self.logo_mode.get(),
+                       "logo_file": self.logo_file.get().strip()})
 
     def logo_ready(self):
         if not self.watermark.get():
@@ -1334,7 +1319,7 @@ class App:
         try:
             load_picture(path)
         except Exception:
-            self.set_status("그림을 열 수 없어요 · PNG·JPG 파일을 고르세요", DANGER)
+            self.set_status("그림을 열 수 없음", DANGER)
             return
         self.logo_file.set(os.path.normpath(path))
         self.logo_mode.set("custom")
@@ -1428,8 +1413,6 @@ class App:
         if sample and self.combined():
             sample = combined_name(self.excel_title())
         if not sample or not out:
-            if self.items and not out:
-                ttk.Label(self.chips, text="저장할 폴더를 선택하세요", style="Soft.TLabel").pack(side="left")
             return
         parent = os.path.dirname(out)
         for text in (os.path.basename(parent) or parent, OUT_NAME):
@@ -1449,13 +1432,13 @@ class App:
         dup = sum(it["state"] == "dup" for it in self.items)
         n = len(self.todo())
         if dup:
-            self.set_status(f"이름 겹침 {dup}개 · 학번이나 학년·반·번호 필요", DANGER)
+            self.set_status(f"이름 겹침 {dup}개 · 학번 열 필요", DANGER)
         elif not self.out_dir():
             self.set_status("저장할 폴더 선택", WARNING)
         elif not self.logo_ready():
-            self.set_status("워터마크로 쓸 그림 선택", WARNING)
+            self.set_status("워터마크 그림 선택", WARNING)
         elif n and self.combined():
-            self.set_status(f"{n}명 → PDF 1개 생성 예정")
+            self.set_status(f"{n}명 → PDF 1개")
         elif n:
             self.set_status(f"{n}개 생성 예정")
         else:
@@ -1509,7 +1492,7 @@ class App:
                 prepare_watermark(LOGO_PATH, custom=False) if self.logo_mode.get() == "default"
                 else prepare_watermark(self.logo_file.get().strip(), custom=True))
         except Exception:
-            self.set_status("워터마크 그림을 읽지 못했어요 · 다른 그림 선택", DANGER)
+            self.set_status("워터마크 그림 읽기 실패", DANGER)
             return
         self.sync_dup()
         for i in self.todo():
@@ -1536,7 +1519,7 @@ class App:
                 shutil.rmtree(out)
             os.makedirs(out)
         except PermissionError:
-            put(("fail", f"{OUT_NAME} 폴더가 사용 중이에요 · 닫고 다시"))
+            put(("fail", f"{OUT_NAME} 사용 중 · 닫고 다시"))
             return
         except Exception as e:
             put(("fail", f"폴더 준비 실패: {str(e)[:60]}"))
@@ -1586,7 +1569,7 @@ class App:
                 c.showOutline()  # 파일을 열면 왼쪽에 학생 책갈피가 보이도록
                 c.save()
             except PermissionError:
-                put(("fail", f"{os.path.basename(path)} 이(가) 열려 있어요 · 닫고 다시"))
+                put(("fail", "PDF 가 열려 있음 · 닫고 다시"))
                 return
             except Exception as e:
                 put(("fail", f"PDF 저장 실패: {str(e)[:60]}"))
@@ -1618,9 +1601,9 @@ class App:
                         self.undo_done()
                     self.finish()
                     if combined and stopped:
-                        self.set_status("중지 · 합친 PDF는 만들지 않음", WARNING)
+                        self.set_status("중지 · 파일 안 만듦", WARNING)
                     elif combined and failed:
-                        self.set_status(f"{made}명 PDF 1개로 생성 · {failed}명 실패", WARNING)
+                        self.set_status(f"{made}명 PDF 1개 · {failed}명 실패", WARNING)
                     elif combined:
                         self.set_status(f"{made}명 · PDF 1개 생성 완료", SUCCESS)
                     elif stopped:
